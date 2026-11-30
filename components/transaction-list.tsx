@@ -32,6 +32,15 @@ export const TYPE_LABELS: Record<string, string> = {
   ADJUSTMENT_OUT: "Ajuste",
 };
 
+/** Grupos para filtrar movimientos por tipo (?tipo=…). */
+export const TYPE_FILTERS = [
+  { value: "INCOME", label: "Ingresos", types: ["INCOME"] },
+  { value: "EXPENSE", label: "Gastos", types: ["EXPENSE"] },
+  { value: "TRANSFER", label: "Transferencias", types: ["TRANSFER_IN", "TRANSFER_OUT"] },
+  { value: "LOAN", label: "Préstamos", types: ["LOAN_OUT", "LOAN_REPAYMENT", "LOAN_IN", "DEBT_PAYMENT"] },
+  { value: "ADJUSTMENT", label: "Ajustes", types: ["ADJUSTMENT_IN", "ADJUSTMENT_OUT"] },
+] as const;
+
 const TYPE_ICONS: Record<string, LucideIcon> = {
   INCOME: ArrowDownLeft,
   EXPENSE: ArrowUpRight,
@@ -92,6 +101,7 @@ export async function TransactionList({
     <Card className="p-0 sm:p-0">
       <ul className="divide-y divide-border">
         {transactions.map((t) => {
+          // Ingresos y gastos se editan por completo; el resto, solo fecha y descripción
           const editable = t.type === "INCOME" || t.type === "EXPENSE";
           const title =
             t.description ||
@@ -109,9 +119,7 @@ export async function TransactionList({
           return (
             <li key={t.id} className="relative flex items-center gap-3 px-4 py-3 transition-colors has-[a.row-link:active]:bg-background">
               {/* En móvil toda la fila abre la edición; en escritorio están los botones */}
-              {editable && (
-                <Link href={`/movimientos/${t.id}`} className="row-link absolute inset-0 sm:hidden" aria-label={`Editar ${title}`} />
-              )}
+              <Link href={`/movimientos/${t.id}`} className="row-link absolute inset-0 sm:hidden" aria-label={`Editar ${title}`} />
               <span
                 className="flex size-9 shrink-0 items-center justify-center rounded-xl"
                 style={{ background: `color-mix(in srgb, ${color} 14%, transparent)`, color }}
@@ -143,17 +151,15 @@ export async function TransactionList({
                 <Amount className="text-sm font-semibold" value={amount.main} />
                 {amount.original && <span className="tabular text-xs text-muted">{amount.original}</span>}
               </div>
-              <div className={editable ? "hidden items-center sm:flex" : "relative flex items-center"}>
-                {editable && (
-                  <Link
-                    href={`/movimientos/${t.id}`}
-                    className="flex size-8 items-center justify-center rounded-lg text-muted hover:bg-background hover:text-foreground"
-                    title="Editar"
-                    aria-label="Editar"
-                  >
-                    <Pencil className="size-3.5" />
-                  </Link>
-                )}
+              <div className="hidden items-center sm:flex">
+                <Link
+                  href={`/movimientos/${t.id}`}
+                  className="flex size-8 items-center justify-center rounded-lg text-muted hover:bg-background hover:text-foreground"
+                  title="Editar"
+                  aria-label="Editar"
+                >
+                  <Pencil className="size-3.5" />
+                </Link>
                 {t.type === "LOAN_OUT" || t.type === "LOAN_IN" ? (
                   // El préstamo se borra desde su registro, junto con sus cobros o pagos
                   <Link

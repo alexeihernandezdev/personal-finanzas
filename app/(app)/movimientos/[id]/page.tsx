@@ -1,23 +1,29 @@
 import { Suspense } from "react";
+import Link from "next/link";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { notFound, redirect } from "next/navigation";
 import { Trash2 } from "lucide-react";
-import { ConfirmButton } from "@/components/action-form";
+import { ActionForm, ConfirmButton, SubmitButton } from "@/components/action-form";
+import { TYPE_LABELS } from "@/components/transaction-list";
 import { TransactionForm } from "@/components/transaction-form";
-import { Card, PageHeader } from "@/components/ui";
+import { Card, Field, Input, PageHeader } from "@/components/ui";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/dal";
 import { getCurrentRates, pickRate, serializeRates } from "@/lib/rates";
 import { getBusinesses, getCategories, getPocketChoices, getWalletsWithBalance } from "@/lib/queries";
+import { formatMoney } from "@/lib/money";
 import { toISODate, todayISO } from "@/lib/utils";
-import { deleteTransaction, updateTransaction } from "../actions";
+import { deleteTransaction, updateMovementDetails, updateTransaction } from "../actions";
 
 async function EditarMovimientoPageContent({ params }: PageProps<"/movimientos/[id]">) {
   const { id } = await params;
   const user = await requireUser();
   const tx = await prisma.transaction.findFirst({
-    where: { id, userId: user.id, type: { in: ["INCOME", "EXPENSE"] } },
+    where: { id, userId: user.id },
     include: {
+      wallet: { select: { name: true, currencyCode: true } },
+      receivable: { select: { counterparty: true } },
+      debt: { select: { counterparty: true } },
       pocketMovements: {
         where: { groupId: { not: null } },
         include: { pocket: { select: { isMain: true, businessId: true } } },
@@ -26,6 +32,7 @@ async function EditarMovimientoPageContent({ params }: PageProps<"/movimientos/[
     },
   });
   if (!tx) notFound();
+  if (tx.type !== "INCOME" && tx.type !== "EXPENSE") return <EditDetails tx={tx} />;
   const rates = await getCurrentRates();
   const [wallets, categories, businesses, pockets] = await Promise.all([
     getWalletsWithBalance(user.id, { includeArchived: true }),
@@ -84,6 +91,100 @@ async function EditarMovimientoPageContent({ params }: PageProps<"/movimientos/[
           }}
           submitLabel="Guardar cambios"
         />
+      </Card>
+    </>
+  );
+}
+
+/** Transferencias, préstamos, cobros, pagos y ajustes: solo se edita la fecha y la descripción. */
+function EditDetails({
+  tx,
+}: {
+  tx: {
+    id: string;
+    type: string;
+    amount: { toString(): string };
+    date: Date;
+    description: string;
+    transferGroupId: string | null;
+    wallet: { name: string; currencyCode: string };
+    receivable: { counterparty: string } | null;
+    debt: { counterparty: string } | null;
+  };
+}) {
+  const isTransfer = !!tx.transferGroupId && tx.type.startsWith("TRANSFER");
+  const counterparty = (tx.receivable ?? tx.debt)?.counterparty;
+  const manageHref = tx.receivable ? "/por-cobrar" : tx.debt ? "/deudas" : null;
+  // Un préstamo se borra desde su registro, junto con sus cobros o pagos
+  const canDelete = tx.type !== "LOAN_OUT" && tx.type !== "LOAN_IN";
+  const txId = tx.id; // la action solo debe capturar el id, no el objeto entero
+  async function deleteAndReturn() {
+    "use server";
+    await deleteTransaction(txId);
+    redirect("/movimientos");
+  }
+  return (
+    <>
+      <PageHeader
+        title="Editar movimiento"
+        description={TYPE_LABELS[tx.type]}
+        actions={
+          canDelete && (
+            <ConfirmButton
+              action={deleteAndReturn}
+              confirm={isTransfer ? "Se borrarán las dos partes de la transferencia. ¿Continuar?" : "¿Borrar este movimiento?"}
+              variant="danger"
+              className="w-full"
+            >
+              <Trash2 className="size-4" />
+              Borrar
+            </ConfirmButton>
+          )
+        }
+      />
+      <Card className="max-w-2xl">
+        <dl className="mb-4 grid grid-cols-2 gap-3 text-sm">
+          <div>
+            <dt className="text-xs text-muted">Cuenta</dt>
+            <dd className="font-medium">{tx.wallet.name}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted">Monto</dt>
+            <dd className="tabular font-medium">{formatMoney(tx.amount.toString(), tx.wallet.currencyCode, { sign: false })}</dd>
+          </div>
+          {counterparty && (
+            <div>
+              <dt className="text-xs text-muted">Persona</dt>
+              <dd className="font-medium">{counterparty}</dd>
+            </div>
+          )}
+        </dl>
+        <ActionForm action={updateMovementDetails.bind(null, tx.id)} resetOnSuccess={false} className="flex flex-col gap-4">
+          <Field label="Fecha">
+            <Input name="date" type="date" defaultValue={toISODate(tx.date)} required />
+          </Field>
+          <Field label="Descripción">
+            <Input name="description" defaultValue={tx.description} maxLength={200} />
+          </Field>
+          <p className="text-xs text-muted">
+            {isTransfer
+              ? "Se actualizan las dos partes de la transferencia y su comisión. "
+              : ""}
+            El monto y la cuenta no se pueden cambiar aquí
+            {manageHref ? (
+              <>
+                {"; gestiónalo desde "}
+                <Link href={manageHref} className="underline">
+                  {tx.receivable ? "Por cobrar" : "Deudas"}
+                </Link>
+                .
+              </>
+            ) : (
+              isTransfer ? "; si están mal, borra la transferencia y regístrala de nuevo." : "."
+            )}
+          </p>
+          <SubmitButton>Guardar cambios</SubmitButton>
+        </ActionForm>
       </Card>
     </>
   );

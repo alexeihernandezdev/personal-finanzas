@@ -3,7 +3,7 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActionForm, ConfirmButton, SubmitButton } from "@/components/action-form";
-import { TransactionList, type MovementsCurrency } from "@/components/transaction-list";
+import { TransactionList, TYPE_FILTERS, type MovementsCurrency } from "@/components/transaction-list";
 import { Amount, Badge, buttonClass, Card, PageHeader } from "@/components/ui";
 import { WalletFields, walletTypeLabel } from "@/components/wallet-fields";
 import { requireUser } from "@/lib/dal";
@@ -14,7 +14,7 @@ import { deleteWallet, toggleArchiveWallet, updateWallet } from "../actions";
 
 async function CuentaPageContent({ params, searchParams }: PageProps<"/cuentas/[id]">) {
   const { id } = await params;
-  const { ver } = await searchParams;
+  const { ver, tipo } = await searchParams;
   const user = await requireUser();
   const wallet = await getWallet(user.id, id);
   if (!wallet) notFound();
@@ -23,6 +23,24 @@ async function CuentaPageContent({ params, searchParams }: PageProps<"/cuentas/[
     ver === "usd" ? "USD" : ver === "cuenta" ? "ORIGINAL" : (user.movementsCurrency as MovementsCurrency);
   const transactions = await listTransactions(user.id, { walletId: id });
   const hasLoans = transactions.some((t) => t.type === "LOAN_OUT" || t.type === "LOAN_IN");
+  // ?tipo=TRANSFER|LOAN|… filtra la lista; solo se ofrecen los tipos que tiene la cuenta
+  const typeFilters = TYPE_FILTERS.map((f) => ({
+    ...f,
+    count: transactions.filter((t) => (f.types as readonly string[]).includes(t.type)).length,
+  })).filter((f) => f.count > 0);
+  const activeFilter = typeFilters.find((f) => f.value === tipo);
+  const visible = activeFilter
+    ? transactions.filter((t) => (activeFilter.types as readonly string[]).includes(t.type))
+    : transactions;
+  const href = (p: { ver?: string; tipo?: string }) => {
+    const qs = new URLSearchParams();
+    const v = "ver" in p ? p.ver : typeof ver === "string" ? ver : undefined;
+    const t = "tipo" in p ? p.tipo : activeFilter?.value;
+    if (v) qs.set("ver", v);
+    if (t) qs.set("tipo", t);
+    const s = qs.toString();
+    return `/cuentas/${wallet.id}${s ? `?${s}` : ""}`;
+  };
 
   return (
     <>
@@ -51,33 +69,61 @@ async function CuentaPageContent({ params, searchParams }: PageProps<"/cuentas/[
               </p>
             )}
           </Card>
-          {wallet.currencyCode !== "USD" && transactions.length > 0 && (
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-medium text-muted">Movimientos</h2>
-              <div className="flex rounded-lg border border-border p-0.5 text-xs font-medium">
-                {(
-                  [
-                    ["cuenta", "ORIGINAL", wallet.currencyCode === "VES" ? "Bs." : wallet.currencyCode],
-                    ["usd", "USD", "USD"],
-                  ] as const
-                ).map(([param, value, label]) => (
-                  <Link
-                    key={param}
-                    href={`/cuentas/${wallet.id}?ver=${param}`}
-                    replace
-                    scroll={false}
-                    className={cn(
-                      "rounded-md px-3 py-1",
-                      currency === value ? "bg-foreground text-background" : "text-muted hover:text-foreground",
-                    )}
-                  >
-                    {label}
-                  </Link>
-                ))}
+          {transactions.length > 0 && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-medium text-muted">Movimientos</h2>
+                {wallet.currencyCode !== "USD" && (
+                  <div className="flex rounded-lg border border-border p-0.5 text-xs font-medium">
+                    {(
+                      [
+                        ["cuenta", "ORIGINAL", wallet.currencyCode === "VES" ? "Bs." : wallet.currencyCode],
+                        ["usd", "USD", "USD"],
+                      ] as const
+                    ).map(([param, value, label]) => (
+                      <Link
+                        key={param}
+                        href={href({ ver: param })}
+                        replace
+                        scroll={false}
+                        className={cn(
+                          "rounded-md px-3 py-1",
+                          currency === value ? "bg-foreground text-background" : "text-muted hover:text-foreground",
+                        )}
+                      >
+                        {label}
+                      </Link>
+                    ))}
+                  </div>
+                )}
               </div>
+              {typeFilters.length > 1 && (
+                <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
+                  {[{ value: undefined, label: "Todos", count: transactions.length }, ...typeFilters].map((f) => {
+                    const active = activeFilter?.value === f.value;
+                    return (
+                      <Link
+                        key={f.value ?? "all"}
+                        href={href({ tipo: f.value })}
+                        replace
+                        scroll={false}
+                        className={cn(
+                          "flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                          active
+                            ? "border-foreground bg-foreground text-background"
+                            : "border-border text-muted hover:text-foreground",
+                        )}
+                      >
+                        {f.label}
+                        <span className={cn("tabular", active ? "opacity-70" : "opacity-60")}>{f.count}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
-          <TransactionList transactions={transactions} hideWallet currency={currency} />
+          <TransactionList transactions={visible} hideWallet currency={currency} />
         </div>
         <div className="flex flex-col gap-4">
           <Card>

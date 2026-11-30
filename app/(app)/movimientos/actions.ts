@@ -11,7 +11,8 @@ import { applyTransactionToPockets, pocketFailure, revertTransactionPockets } fr
 import { recomputeReceivableStatus } from "@/lib/receivables";
 import { parseISODate, toISODate } from "@/lib/utils";
 import { insertTransaction } from "@/lib/transactions";
-import { transactionSchema } from "@/lib/validators";
+import { isoDate, transactionSchema } from "@/lib/validators";
+import { z } from "zod";
 
 function parseTransactionForm(formData: FormData) {
   const str = (k: string) => {
@@ -141,6 +142,57 @@ export async function updateTransaction(id: string, _prev: ActionState, formData
   } catch (e) {
     return pocketFailure(e);
   }
+  revalidatePath("/", "layout");
+  redirect("/movimientos");
+}
+
+const detailsSchema = z.object({ date: isoDate, description: z.string().trim().max(200).optional() });
+
+/**
+ * Edita la fecha y la descripción de un movimiento que no es ingreso ni gasto (transferencias,
+ * préstamos, cobros, pagos de deuda, ajustes). El monto y la cuenta se gestionan desde su registro.
+ * En una transferencia se mueven juntas sus dos partes y su comisión.
+ */
+export async function updateMovementDetails(id: string, _prev: ActionState, formData: FormData): Promise<ActionState> {
+  const user = await requireUser();
+  const existing = await prisma.transaction.findFirst({ where: { id, userId: user.id } });
+  if (!existing || existing.type === "INCOME" || existing.type === "EXPENSE") return fail("Movimiento no encontrado");
+  const parsed = detailsSchema.safeParse({
+    date: formData.get("date") ?? undefined,
+    description: formData.get("description") ?? undefined,
+  });
+  if (!parsed.success) return zodError(parsed.error);
+  const { date: isoNewDate, description = "" } = parsed.data;
+  const date = parseISODate(isoNewDate);
+  const dateChanged = toISODate(existing.date) !== isoNewDate;
+  const isTransfer = !!existing.transferGroupId && existing.type.startsWith("TRANSFER");
+
+  await prisma.$transaction(async (db) => {
+    if (isTransfer) {
+      const group = await db.transaction.findMany({
+        where: { userId: user.id, transferGroupId: existing.transferGroupId },
+        select: { id: true, type: true },
+      });
+      const parts = group.filter((t) => t.type.startsWith("TRANSFER")).map((t) => t.id);
+      const fees = group.filter((t) => !t.type.startsWith("TRANSFER")).map((t) => t.id);
+      // La tasa de una transferencia es la que se aplicó de verdad: no cambia con la fecha
+      await db.transaction.updateMany({ where: { id: { in: parts } }, data: { date, description } });
+      if (fees.length) {
+        await db.transaction.updateMany({
+          where: { id: { in: fees } },
+          data: { date, ...(description && { description: `Comisión: ${description}` }) },
+        });
+      }
+      if (dateChanged) {
+        await db.pocketMovement.updateMany({ where: { sourceTransactionId: { in: group.map((t) => t.id) } }, data: { date } });
+      }
+    } else {
+      // Si cambia la fecha se usa la tasa del nuevo día
+      const rate = dateChanged ? await rateForDate(user.preferredRateSource, isoNewDate) : {};
+      await db.transaction.update({ where: { id }, data: { date, description, ...rate } });
+      if (dateChanged) await db.pocketMovement.updateMany({ where: { sourceTransactionId: id }, data: { date } });
+    }
+  });
   revalidatePath("/", "layout");
   redirect("/movimientos");
 }

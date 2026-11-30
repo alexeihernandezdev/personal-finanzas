@@ -77,6 +77,7 @@ async function MovimientosPageContent({ searchParams }: PageProps<"/movimientos"
               <option value="EXPENSE">Gastos</option>
               <option value="TRANSFER">Transferencias</option>
               <option value="LOAN">Préstamos</option>
+              <option value="ADJUSTMENT">Ajustes</option>
             </Select>
             <Select name="cuenta" defaultValue={filters.walletId ?? ""} aria-label="Cuenta">
               <option value="">Todas las cuentas</option>

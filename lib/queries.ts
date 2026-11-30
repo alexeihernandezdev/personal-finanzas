@@ -194,7 +194,9 @@ export async function listTransactions(userId: string, filters: TransactionFilte
         ? { in: ["TRANSFER_IN", "TRANSFER_OUT"] }
         : filters.type === "LOAN"
           ? { in: ["LOAN_OUT", "LOAN_REPAYMENT", "LOAN_IN", "DEBT_PAYMENT"] }
-          : (filters.type as TransactionType);
+          : filters.type === "ADJUSTMENT"
+            ? { in: ["ADJUSTMENT_IN", "ADJUSTMENT_OUT"] }
+            : (filters.type as TransactionType);
   }
   if (filters.businessId) {
     where.businessId = filters.businessId === "personal" ? null : filters.businessId;
