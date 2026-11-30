@@ -24,6 +24,7 @@ async function EditarMovimientoPageContent({ params }: PageProps<"/movimientos/[
       wallet: { select: { name: true, currencyCode: true } },
       receivable: { select: { counterparty: true } },
       debt: { select: { counterparty: true } },
+      business: { select: { name: true, color: true } },
       pocketMovements: {
         where: { groupId: { not: null } },
         include: { pocket: { select: { isMain: true, businessId: true } } },
@@ -32,7 +33,7 @@ async function EditarMovimientoPageContent({ params }: PageProps<"/movimientos/[
     },
   });
   if (!tx) notFound();
-  if (tx.type !== "INCOME" && tx.type !== "EXPENSE") return <EditDetails tx={tx} />;
+  if (tx.type !== "INCOME" && tx.type !== "EXPENSE") return <EditDetails tx={tx} userId={user.id} />;
   const rates = await getCurrentRates();
   const [wallets, categories, businesses, pockets] = await Promise.all([
     getWalletsWithBalance(user.id, { includeArchived: true }),
@@ -97,9 +98,11 @@ async function EditarMovimientoPageContent({ params }: PageProps<"/movimientos/[
 }
 
 /** Transferencias, préstamos, cobros, pagos y ajustes: solo se edita la fecha y la descripción. */
-function EditDetails({
+async function EditDetails({
   tx,
+  userId,
 }: {
+  userId: string;
   tx: {
     id: string;
     type: string;
@@ -110,10 +113,24 @@ function EditDetails({
     wallet: { name: string; currencyCode: string };
     receivable: { counterparty: string } | null;
     debt: { counterparty: string } | null;
+    business: { name: string; color: string } | null;
+    rateVesPerUsd: { toString(): string } | null;
   };
 }) {
   const isTransfer = !!tx.transferGroupId && tx.type.startsWith("TRANSFER");
   const counterparty = (tx.receivable ?? tx.debt)?.counterparty;
+  // En una transferencia se muestran sus dos partes y la comisión
+  const group = isTransfer
+    ? await prisma.transaction.findMany({
+        where: { userId, transferGroupId: tx.transferGroupId },
+        select: { type: true, amount: true, wallet: { select: { name: true, currencyCode: true } } },
+      })
+    : [];
+  const out = group.find((t) => t.type === "TRANSFER_OUT");
+  const into = group.find((t) => t.type === "TRANSFER_IN");
+  const fee = group.find((t) => !t.type.startsWith("TRANSFER"));
+  const money = (t: { amount: { toString(): string }; wallet: { currencyCode: string } }) =>
+    formatMoney(t.amount.toString(), t.wallet.currencyCode, { sign: false });
   const manageHref = tx.receivable ? "/por-cobrar" : tx.debt ? "/deudas" : null;
   // Un préstamo se borra desde su registro, junto con sus cobros o pagos
   const canDelete = tx.type !== "LOAN_OUT" && tx.type !== "LOAN_IN";
@@ -143,20 +160,23 @@ function EditDetails({
         }
       />
       <Card className="max-w-2xl">
-        <dl className="mb-4 grid grid-cols-2 gap-3 text-sm">
-          <div>
-            <dt className="text-xs text-muted">Cuenta</dt>
-            <dd className="font-medium">{tx.wallet.name}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-muted">Monto</dt>
-            <dd className="tabular font-medium">{formatMoney(tx.amount.toString(), tx.wallet.currencyCode, { sign: false })}</dd>
-          </div>
-          {counterparty && (
-            <div>
-              <dt className="text-xs text-muted">Persona</dt>
-              <dd className="font-medium">{counterparty}</dd>
-            </div>
+        <dl className="mb-5 grid grid-cols-1 gap-x-6 gap-y-3 rounded-xl border border-border bg-background p-4 text-sm sm:grid-cols-2">
+          {isTransfer && out && into ? (
+            <>
+              <Detail label="Sale de" value={out.wallet.name} sub={money(out)} />
+              <Detail label="Llega a" value={into.wallet.name} sub={money(into)} />
+              {fee && <Detail label="Comisión" value={money(fee)} sub={`Cobrada en ${fee.wallet.name}`} />}
+            </>
+          ) : (
+            <>
+              <Detail label="Cuenta" value={tx.wallet.name} />
+              <Detail label="Monto" value={money(tx)} />
+              {counterparty && <Detail label="Persona" value={counterparty} />}
+            </>
+          )}
+          {tx.business && <Detail label="Negocio" value={tx.business.name} />}
+          {tx.rateVesPerUsd && (
+            <Detail label="Tasa" value={`${formatMoney(tx.rateVesPerUsd.toString(), "VES", { sign: false })} por USD`} />
           )}
         </dl>
         <ActionForm action={updateMovementDetails.bind(null, tx.id)} resetOnSuccess={false} className="flex flex-col gap-4">
@@ -187,6 +207,16 @@ function EditDetails({
         </ActionForm>
       </Card>
     </>
+  );
+}
+
+function Detail({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="truncate font-medium">{value}</dd>
+      {sub && <dd className="tabular truncate text-xs text-muted">{sub}</dd>}
+    </div>
   );
 }
 
