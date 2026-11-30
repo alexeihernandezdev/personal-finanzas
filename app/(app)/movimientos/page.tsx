@@ -71,15 +71,27 @@ async function MovimientosPageContent({ searchParams }: PageProps<"/movimientos"
             <ChevronDown className="ml-auto size-4 text-muted transition-transform group-open:rotate-180" />
           </summary>
           <div className="grid grid-cols-1 gap-3 border-t border-border p-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Select name="tipo" defaultValue={filters.type ?? ""} aria-label="Tipo">
+            <Select name="tipo" defaultValue={filters.type ?? ""} aria-label="Tipo" autoSubmit>
               <option value="">Todos los tipos</option>
               <option value="INCOME">Ingresos</option>
               <option value="EXPENSE">Gastos</option>
-              <option value="TRANSFER">Transferencias</option>
-              <option value="LOAN">Préstamos</option>
+              <option value="TRANSFER">Transferencias (todas)</option>
+              <option value="LOAN">Préstamos y deudas (todos)</option>
               <option value="ADJUSTMENT">Ajustes</option>
+              <optgroup label="Transferencias">
+                <option value="TRANSFER_OUT">Transferencia enviada</option>
+                <option value="TRANSFER_IN">Transferencia recibida</option>
+              </optgroup>
+              <optgroup label="Préstamos (por cobrar)">
+                <option value="LOAN_OUT">Préstamo otorgado</option>
+                <option value="LOAN_REPAYMENT">Devolución de préstamo</option>
+              </optgroup>
+              <optgroup label="Deudas">
+                <option value="LOAN_IN">Préstamo recibido</option>
+                <option value="DEBT_PAYMENT">Pago de deuda</option>
+              </optgroup>
             </Select>
-            <Select name="cuenta" defaultValue={filters.walletId ?? ""} aria-label="Cuenta">
+            <Select autoSubmit name="cuenta" defaultValue={filters.walletId ?? ""} aria-label="Cuenta">
               <option value="">Todas las cuentas</option>
               {wallets.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -87,7 +99,7 @@ async function MovimientosPageContent({ searchParams }: PageProps<"/movimientos"
                 </option>
               ))}
             </Select>
-            <Select name="categoria" defaultValue={filters.categoryId ?? ""} aria-label="Categoría">
+            <Select autoSubmit name="categoria" defaultValue={filters.categoryId ?? ""} aria-label="Categoría">
               <option value="">Todas las categorías</option>
               <option value={UNCATEGORIZED}>Sin categoría</option>
               {categories.map((c) => (
@@ -96,7 +108,7 @@ async function MovimientosPageContent({ searchParams }: PageProps<"/movimientos"
                 </option>
               ))}
             </Select>
-            <Select name="negocio" defaultValue={filters.businessId ?? ""} aria-label="Negocio">
+            <Select autoSubmit name="negocio" defaultValue={filters.businessId ?? ""} aria-label="Negocio">
               <option value="">Todos los negocios</option>
               <option value="personal">Personal</option>
               {businesses.map((b) => (

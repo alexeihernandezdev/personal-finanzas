@@ -37,7 +37,8 @@ export const TYPE_FILTERS = [
   { value: "INCOME", label: "Ingresos", types: ["INCOME"] },
   { value: "EXPENSE", label: "Gastos", types: ["EXPENSE"] },
   { value: "TRANSFER", label: "Transferencias", types: ["TRANSFER_IN", "TRANSFER_OUT"] },
-  { value: "LOAN", label: "Préstamos", types: ["LOAN_OUT", "LOAN_REPAYMENT", "LOAN_IN", "DEBT_PAYMENT"] },
+  { value: "LOAN_GIVEN", label: "Préstamos", types: ["LOAN_OUT", "LOAN_REPAYMENT"] },
+  { value: "DEBT", label: "Deudas", types: ["LOAN_IN", "DEBT_PAYMENT"] },
   { value: "ADJUSTMENT", label: "Ajustes", types: ["ADJUSTMENT_IN", "ADJUSTMENT_OUT"] },
 ] as const;
 

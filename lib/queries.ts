@@ -178,6 +178,19 @@ export const transactionInclude = {
   recurring: { select: { id: true, name: true } },
 } satisfies Prisma.TransactionInclude;
 
+const TRANSACTION_TYPES: TransactionType[] = [
+  "INCOME",
+  "EXPENSE",
+  "TRANSFER_OUT",
+  "TRANSFER_IN",
+  "LOAN_OUT",
+  "LOAN_REPAYMENT",
+  "LOAN_IN",
+  "DEBT_PAYMENT",
+  "ADJUSTMENT_IN",
+  "ADJUSTMENT_OUT",
+];
+
 export async function listTransactions(userId: string, filters: TransactionFilters = {}, take = 200) {
   const where: Prisma.TransactionWhereInput = { userId };
   if (filters.walletId) where.walletId = filters.walletId;
@@ -196,7 +209,9 @@ export async function listTransactions(userId: string, filters: TransactionFilte
           ? { in: ["LOAN_OUT", "LOAN_REPAYMENT", "LOAN_IN", "DEBT_PAYMENT"] }
           : filters.type === "ADJUSTMENT"
             ? { in: ["ADJUSTMENT_IN", "ADJUSTMENT_OUT"] }
-            : (filters.type as TransactionType);
+            : TRANSACTION_TYPES.includes(filters.type as TransactionType)
+              ? (filters.type as TransactionType)
+              : undefined;
   }
   if (filters.businessId) {
     where.businessId = filters.businessId === "personal" ? null : filters.businessId;

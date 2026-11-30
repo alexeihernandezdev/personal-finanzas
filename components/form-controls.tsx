@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, createContext, isValidElement, useContext, useMemo, type ChangeEvent, type ReactElement, type ReactNode } from "react";
+import { Children, createContext, isValidElement, useContext, useMemo, useRef, type ChangeEvent, type ReactElement, type ReactNode } from "react";
 import { parseDate } from "@internationalized/date";
 import { Header, ListBoxSection, type Key } from "react-aria-components";
 import { DatePicker } from "@/components/application/date-picker/date-picker";
@@ -84,6 +84,8 @@ export type SelectFieldProps = {
   "aria-label"?: string;
   className?: string;
   children?: ReactNode;
+  /** Envía el formulario que lo contiene en cuanto cambia (para filtros). */
+  autoSubmit?: boolean;
 };
 
 /**
@@ -100,9 +102,11 @@ export function SelectField({
   title,
   className,
   children,
+  autoSubmit,
   ...rest
 }: SelectFieldProps) {
   const fieldLabel = useContext(FieldLabel);
+  const anchor = useRef<HTMLSpanElement>(null);
   const groups = useMemo(() => readOptions(children), [children]);
   const all = groups.flatMap((g) => g.options);
   // Como un <select> nativo: sin valor explícito queda elegida la primera opción
@@ -113,11 +117,13 @@ export function SelectField({
   const handleChange = (key: Key | null) => {
     const next = key == null ? "" : String(key);
     onChange?.({ target: { value: next, name }, currentTarget: { value: next, name } } as unknown as ChangeEvent<HTMLSelectElement>);
+    // Se espera un tick para que el input oculto ya tenga el valor nuevo
+    if (autoSubmit) setTimeout(() => anchor.current?.closest("form")?.requestSubmit());
   };
 
   const item = (o: Option) => <UntitledSelect.Item key={o.value} id={o.value} label={o.label || " "} isDisabled={o.disabled} />;
 
-  return (
+  const select = (
     <UntitledSelect
       name={name}
       aria-label={rest["aria-label"] ?? fieldLabel ?? title ?? "Seleccionar"}
@@ -141,6 +147,13 @@ export function SelectField({
         ),
       )}
     </UntitledSelect>
+  );
+  if (!autoSubmit) return select;
+  return (
+    <>
+      <span ref={anchor} hidden />
+      {select}
+    </>
   );
 }
 
