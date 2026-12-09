@@ -6,6 +6,13 @@ import { normalizeAmount } from "@/lib/validators";
 export type Wallet = { id: string; name: string; currencyCode: string };
 export type Category = { id: string; name: string; kind: "INCOME" | "EXPENSE" };
 export type Business = { id: string; name: string };
+/** Gasto fijo activo, con los meses (yyyy-mm) que ya tienen pago */
+export type Recurring = { id: string; name: string; categoryId: string | null; businessId: string | null; paidMonths: string[] };
+/** Dueño sin elegir: el lote se subió para varios dueños y falta decir de cuál es cada movimiento */
+export const UNASSIGNED = "?";
+export type Pocket = { id: string; name: string; currencyCode: string; ownerName: string };
+/** Valor del selector de apartado: la Caja del dueño del movimiento (igual que en lib/pockets). */
+export const AUTO_POCKET = "auto";
 /** Deuda o cuenta por cobrar abierta, con lo que falta en su divisa. */
 export type Ledger = { id: string; name: string; loan: boolean; currencyCode: string; remaining: string };
 
@@ -22,10 +29,17 @@ export type ReviewRow = {
   amount: string;
   reference: string | null;
   categoryId: string;
+  /** "" = Personal, UNASSIGNED = falta elegirlo, o el id del negocio */
   businessId: string;
+  /** Dueños que se eligieron al subir el lote ("" = Personal): se ofrecen como atajo para elegir */
+  owners: string[];
   /** Gasto que paga una deuda o ingreso que cobra algo que te deben */
   debtId: string;
   receivableId: string;
+  /** Gasto que es el pago de un gasto fijo (lo marca como pagado ese mes) */
+  recurringId: string;
+  /** Apartado del que sale el gasto (o al que entra el ingreso): AUTO_POCKET, "" = ninguno o un id */
+  pocketId: string;
   /** Transferencia sin pareja: la otra cuenta y, si su divisa es otra, cuánto salió/llegó allí */
   counterWalletId: string;
   counterAmount: string;
@@ -65,12 +79,14 @@ export function buildCommit(
   wallets: Wallet[],
   pockets: boolean,
   ledgers: Ledger[] = [],
+  recurring: Recurring[] = [],
 ): { payload: ImportCommit; problems: string[] } {
   const byKey = new Map(rows.map((r) => [r.key, r]));
   const currency = (id: string) => wallets.find((w) => w.id === id)?.currencyCode;
   const problems: string[] = [];
   const items: ImportCommit["items"] = [];
   const paired = new Set<string>();
+  const fixedUsed = new Set<string>();
   const label = (r: ReviewRow) => `${r.date} · ${r.description || "sin descripción"}`;
 
   for (const p of pairs.filter((p) => p.accepted)) {
@@ -117,6 +133,27 @@ export function buildCommit(
       continue;
     }
     if (r.type === "INCOME" || r.type === "EXPENSE") {
+      const debtId = r.type === "EXPENSE" && r.debtId ? r.debtId : null;
+      const receivableId = r.type === "INCOME" && r.receivableId ? r.receivableId : null;
+      const recurringId = r.type === "EXPENSE" && !debtId && r.recurringId ? r.recurringId : null;
+      // Pagos y cobros toman el dueño de la deuda o cuenta por cobrar
+      if (r.businessId === UNASSIGNED && !debtId && !receivableId) {
+        problems.push(`${label(r)}: elige de quién es`);
+        continue;
+      }
+      if (recurringId) {
+        const fixed = recurring.find((x) => x.id === recurringId);
+        const month = r.date.slice(0, 7);
+        if (fixed?.paidMonths.includes(month)) {
+          problems.push(`${label(r)}: ${fixed.name} ya está pagado en ${month}`);
+          continue;
+        }
+        if (fixedUsed.has(`${recurringId}|${month}`)) {
+          problems.push(`${label(r)}: ${fixed?.name ?? "ese gasto fijo"} ya tiene otro pago en ${month}`);
+          continue;
+        }
+        fixedUsed.add(`${recurringId}|${month}`);
+      }
       items.push({
         kind: "movement",
         type: r.type,
@@ -125,9 +162,11 @@ export function buildCommit(
         date: r.date,
         description: r.description.slice(0, 200),
         categoryId: r.categoryId || null,
-        businessId: r.businessId || null,
-        debtId: r.type === "EXPENSE" && r.debtId ? r.debtId : null,
-        receivableId: r.type === "INCOME" && r.receivableId ? r.receivableId : null,
+        businessId: r.businessId === UNASSIGNED ? null : r.businessId || null,
+        debtId,
+        receivableId,
+        recurringId,
+        pocketId: r.pocketId,
       });
       continue;
     }

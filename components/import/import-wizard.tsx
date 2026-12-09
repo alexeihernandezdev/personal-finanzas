@@ -14,8 +14,22 @@ import { Badge, Button, Card, Checkbox, Field, Select } from "@/components/ui";
 import type { ImportHint } from "@/lib/import/normalize";
 import { matchTransfers } from "@/lib/import/match";
 import { cn } from "@/lib/utils";
-import { buildCommit, pairId, type Business, type Category, type Ledger, type Pair, type ReviewRow, type Wallet } from "./model";
-import { PairCard, RowCard, SuggestionCard } from "./review";
+import {
+  AUTO_POCKET,
+  buildCommit,
+  isTransferType,
+  pairId,
+  type Business,
+  type Category,
+  type Ledger,
+  type Pair,
+  type Pocket,
+  type Recurring,
+  type ReviewRow,
+  UNASSIGNED,
+  type Wallet,
+} from "./model";
+import { OwnerChips, PairCard, PocketSelect, RowCard, SuggestionCard } from "./review";
 
 type Job = { id: string; name: string; state: "uploading" | "scanning" | "done" | "error"; message?: string };
 
@@ -40,18 +54,23 @@ export function ImportWizard({
   businesses,
   debts,
   receivables,
+  pocketChoices,
+  recurring,
 }: {
   wallets: Wallet[];
   categories: Category[];
   businesses: Business[];
   debts: Ledger[];
   receivables: Ledger[];
+  pocketChoices: Pocket[];
+  recurring: Recurring[];
 }) {
   // Lote a escanear
   const [walletId, setWalletId] = useState(wallets[0]?.id ?? "");
   const [kind, setKind] = useState<"STATEMENT" | "RECEIPT">("STATEMENT");
   const [hint, setHint] = useState<ImportHint>("AUTO");
-  const [businessId, setBusinessId] = useState("");
+  // Dueños de los movimientos del lote ("" = Personal); con varios, se elige en cada movimiento
+  const [owners, setOwners] = useState<string[]>([""]);
   const fileRef = useRef<HTMLInputElement>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
 
@@ -94,7 +113,7 @@ export function ImportWizard({
     });
   }
 
-  async function scanFile(file: File, batch: { walletId: string; kind: typeof kind; hint: ImportHint; businessId: string }) {
+  async function scanFile(file: File, batch: { walletId: string; kind: typeof kind; hint: ImportHint; owners: string[] }) {
     const id = nextKey();
     setJobs((js) => [...js, { id, name: file.name, state: "uploading" }]);
     try {
@@ -142,9 +161,12 @@ export function ImportWizard({
         amount: r.amount,
         reference: r.reference,
         categoryId: "",
-        businessId: batch.businessId,
+        businessId: batch.owners.length === 1 ? batch.owners[0] : UNASSIGNED,
+        owners: batch.owners,
         debtId: "",
         receivableId: "",
+        recurringId: "",
+        pocketId: AUTO_POCKET,
         counterWalletId: "",
         counterAmount: "",
       }));
@@ -164,7 +186,7 @@ export function ImportWizard({
   function onScan() {
     const files = Array.from(fileRef.current?.files ?? []);
     if (!files.length || !walletId) return;
-    const batch = { walletId, kind, hint, businessId };
+    const batch = { walletId, kind, hint, owners };
     // Se escanean en paralelo; Next.js despacha las server actions una a una, pero subir y esperar no bloquea
     void Promise.all(files.map((f) => scanFile(f, batch)));
     if (fileRef.current) fileRef.current.value = "";
@@ -201,9 +223,17 @@ export function ImportWizard({
   const single = rows.filter((r) => !inAccepted.has(r.key));
   const busy = jobs.some((j) => j.state === "uploading" || j.state === "scanning");
   const included = rows.filter((r) => r.include).length;
+  const expenseKeys = single.filter((r) => r.include && r.type === "EXPENSE").map((r) => r.key);
+  const ownerOptions = [{ id: "", name: "Personal" }, ...businesses];
+  // Movimientos a los que falta decirles de quién son (pagos y cobros toman el dueño de la deuda)
+  const unassignedKeys = single
+    .filter((r) => r.include && r.businessId === UNASSIGNED && !isTransferType(r.type) && !(r.type === "EXPENSE" ? r.debtId : r.type === "INCOME" && r.receivableId))
+    .map((r) => r.key);
+  const toggleOwner = (id: string) =>
+    setOwners((os) => (os.includes(id) ? (os.length > 1 ? os.filter((o) => o !== id) : os) : ownerOptions.map((o) => o.id).filter((o) => o === id || os.includes(o))));
 
   function save() {
-    const { payload, problems } = buildCommit(rows, pairs, wallets, pockets, [...debts, ...receivables]);
+    const { payload, problems } = buildCommit(rows, pairs, wallets, pockets, [...debts, ...receivables], recurring);
     setProblems(problems);
     if (problems.length) return;
     startSaving(async () => {
@@ -250,18 +280,15 @@ export function ImportWizard({
             </div>
           </Field>
           {businesses.length > 0 && (
-            <Field label="Es de">
-              <Select value={businessId} onChange={(e) => setBusinessId(e.target.value)}>
-                <option value="">Personal</option>
-                {businesses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </Select>
+            <Field
+              label="Es de"
+              hint={owners.length > 1 ? "Varios dueños: en la revisión eliges de quién es cada movimiento" : "Puedes elegir varios si la cuenta mezcla movimientos de distintos dueños"}
+              className="sm:col-span-2"
+            >
+              <OwnerChips label="" options={ownerOptions} selected={owners} onToggle={toggleOwner} />
             </Field>
           )}
-          <Field label="Capturas o PDF" className={businesses.length > 0 ? "" : "sm:col-span-2"}>
+          <Field label="Capturas o PDF" className="sm:col-span-2">
             <input
               ref={fileRef}
               type="file"
@@ -318,6 +345,20 @@ export function ImportWizard({
             </Button>
           </div>
 
+          {unassignedKeys.length > 0 && (
+            <Card className="flex flex-col gap-2 border-dashed">
+              <p className="text-sm font-medium">
+                {unassignedKeys.length} {unassignedKeys.length === 1 ? "movimiento no tiene" : "movimientos no tienen"} dueño todavía
+              </p>
+              <OwnerChips
+                label="Poner todos los que faltan como"
+                options={ownerOptions.filter((o) => unassignedKeys.some((k) => rows.find((r) => r.key === k)?.owners.includes(o.id)))}
+                selected={[]}
+                onToggle={(businessId) => setRows((rs) => rs.map((r) => (unassignedKeys.includes(r.key) ? { ...r, businessId } : r)))}
+              />
+            </Card>
+          )}
+
           {suggestions.map((p) => (
             <SuggestionCard key={pairId(p)} pair={p} rows={rows} wallets={wallets} onAccept={() => acceptPair(p)} onReject={() => dropPair(p)} />
           ))}
@@ -348,6 +389,8 @@ export function ImportWizard({
               businesses={businesses}
               debts={debts}
               receivables={receivables}
+              pockets={pockets ? pocketChoices : null}
+              recurring={recurring}
               onChange={(patch) => patchRow(r.key, patch)}
               onLink={(other) => linkRows(r.key, other)}
               onRemove={() => {
@@ -360,10 +403,26 @@ export function ImportWizard({
           <Card className="flex flex-col gap-3">
             <Checkbox
               label="Llevar a los apartados"
-              hint="Los ingresos entran a la Caja de su dueño (y se reparten); los gastos salen de ella. Desmárcalo para movimientos viejos."
+              hint="Por defecto los ingresos entran a la Caja de su dueño (y se reparten) y los gastos salen de ella; en cada movimiento puedes elegir otro apartado. Desmárcalo para movimientos viejos."
               checked={pockets}
               onCheckedChange={setPockets}
             />
+            {pockets && pocketChoices.length > 0 && expenseKeys.length > 0 && (
+              <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+                <span className="text-sm text-muted">Todos los gastos marcados salen de</span>
+                <PocketSelect
+                  value=""
+                  placeholder="Elegir apartado…"
+                  pockets={pocketChoices}
+                  income={false}
+                  onChange={(v) => {
+                    const pocketId = v === "none" ? "" : v;
+                    setRows((rs) => rs.map((r) => (expenseKeys.includes(r.key) ? { ...r, pocketId } : r)));
+                  }}
+                  className="sm:max-w-xs"
+                />
+              </div>
+            )}
             {problems.length > 0 && (
               <ul role="alert" className="flex flex-col gap-1 rounded-lg bg-error-primary px-3 py-2 text-sm text-error-primary">
                 {problems.map((p) => (

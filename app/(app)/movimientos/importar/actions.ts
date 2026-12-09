@@ -8,6 +8,8 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/dal";
 import { getCollectionCategoryId, getDebtPaymentCategoryId, getFeeCategoryId } from "@/lib/defaults";
 import { snapshotRate } from "@/lib/guards";
+import { isDueInMonth } from "@/lib/budget";
+import { findFixedReservePocket } from "@/lib/fixed-reserve";
 import { deliveryUrl, destroyUpload, importFolder, signedUploadParams } from "@/lib/import/cloudinary";
 import { getExtractJob, startExtractJob } from "@/lib/import/llama";
 import { normalizeRows, type ImportRowType, type ParsedRow } from "@/lib/import/normalize";
@@ -17,7 +19,7 @@ import { collectedAmount, currentFallbackRate, paidAmount } from "@/lib/queries"
 import { getRatesForDates } from "@/lib/rates";
 import { exceedsRemaining, insertDebtPayment, insertReceivablePayment } from "@/lib/settlements";
 import { impliedRate, insertTransaction, insertTransfer } from "@/lib/transactions";
-import { parseISODate, todayISO } from "@/lib/utils";
+import { monthRange, parseISODate, todayISO } from "@/lib/utils";
 import { importCommitSchema, type ImportCommit } from "@/lib/validators";
 
 type Result<T> = ({ ok: true } & T) | { ok: false; error: string };
@@ -187,17 +189,24 @@ export async function commitImport(payload: ImportCommit): Promise<{ ok: false; 
   // Pagos de deudas y cobros: registros abiertos del usuario, sin pasarse de lo que falta
   const settle = await loadSettlements(user.id, movements, walletById, rates);
   if (!settle.ok) return { ok: false, error: settle.error };
+  const fixed = await checkRecurring(user.id, movements);
+  if (fixed) return { ok: false, error: fixed };
 
   try {
     await prisma.$transaction(
       async (tx) => {
         for (const m of movements) {
+          let pocketId = pockets ? (m.pocketId ?? AUTO_POCKET) : undefined;
+          // El pago de un gasto fijo sale por defecto del apartado "Gastos fijos" de su dueño (como al pagarlo allá)
+          if (m.recurringId && pocketId === AUTO_POCKET) {
+            pocketId = (await findFixedReservePocket(tx, user.id, m.businessId ?? null))?.id ?? AUTO_POCKET;
+          }
           const settlement = {
             walletId: m.walletId,
             walletCurrency: walletById.get(m.walletId)!.currencyCode,
             amount: m.amount,
             date: m.date,
-            pocketId: pockets ? AUTO_POCKET : undefined,
+            pocketId,
             rate: rates.get(m.date)!,
           };
           if (m.debtId) {
@@ -221,7 +230,8 @@ export async function commitImport(payload: ImportCommit): Promise<{ ok: false; 
               categoryId: m.categoryId,
               description: m.description,
               businessId: m.businessId,
-              pocketId: pockets ? AUTO_POCKET : undefined,
+              recurringId: m.recurringId ?? null,
+              pocketId,
               distribute: pockets,
             },
             rates.get(m.date)!,
@@ -250,6 +260,43 @@ export async function commitImport(payload: ImportCommit): Promise<{ ok: false; 
 }
 
 type Movement = Extract<ImportCommit["items"][number], { kind: "movement" }>;
+
+/**
+ * Pagos de gastos fijos: deben ser del usuario, vencer en el mes del movimiento y no estar pagados
+ * ese mes (ni dos veces en la misma importación). Devuelve el error, si hay.
+ */
+async function checkRecurring(userId: string, movements: Movement[]) {
+  const linked = movements.filter((m) => m.recurringId);
+  if (!linked.length) return null;
+  const ids = [...new Set(linked.map((m) => m.recurringId!))];
+  const items = await prisma.recurringExpense.findMany({
+    where: { userId, id: { in: ids } },
+    select: {
+      id: true,
+      name: true,
+      intervalMonths: true,
+      startMonth: true,
+      transactions: { select: { date: true } },
+      paidMarks: { select: { month: true } },
+    },
+  });
+  if (items.length !== ids.length) return "Un gasto fijo no existe";
+  const byId = new Map(items.map((r) => [r.id, r]));
+  const seen = new Set<string>();
+  for (const m of linked) {
+    const r = byId.get(m.recurringId!)!;
+    const month = m.date.slice(0, 7);
+    const key = `${r.id}|${month}`;
+    if (seen.has(key)) return `${r.name}: hay dos pagos en ${month}`;
+    seen.add(key);
+    if (!isDueInMonth(r, month)) return `${r.name}: no vence en ${month}`;
+    const { start, end } = monthRange(month);
+    if (r.paidMarks.some((p) => p.month === month) || r.transactions.some((t) => t.date >= start && t.date < end)) {
+      return `${r.name}: ya está pagado en ${month}`;
+    }
+  }
+  return null;
+}
 
 /**
  * Deudas y cuentas por cobrar a las que se asocian movimientos: deben ser del usuario, estar

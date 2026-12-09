@@ -306,9 +306,14 @@ export const importCommitSchema = z.object({
           // Pago de una deuda (solo gastos) o cobro de algo que te deben (solo ingresos)
           debtId: z.string().nullable().optional(),
           receivableId: z.string().nullable().optional(),
+          // Pago de un gasto fijo (solo gastos que no son pago de una deuda)
+          recurringId: z.string().nullable().optional(),
+          // Apartado del que sale (o al que entra): "auto" = la Caja de su dueño, "" = ninguno
+          pocketId: z.string().max(100).optional(),
         })
           .refine((m) => !m.debtId || m.type === "EXPENSE", { message: "Solo un gasto puede ser el pago de una deuda" })
-          .refine((m) => !m.receivableId || m.type === "INCOME", { message: "Solo un ingreso puede ser un cobro" }),
+          .refine((m) => !m.receivableId || m.type === "INCOME", { message: "Solo un ingreso puede ser un cobro" })
+          .refine((m) => !m.recurringId || (m.type === "EXPENSE" && !m.debtId), { message: "Solo un gasto puede ser el pago de un gasto fijo" }),
         z.object({
           kind: z.literal("transfer"),
           fromWalletId: z.string().min(1),

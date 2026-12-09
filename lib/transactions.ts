@@ -17,6 +17,8 @@ export type MovementInput = {
   categoryId?: string | null;
   description?: string;
   businessId?: string | null;
+  /** Gasto fijo que paga este gasto */
+  recurringId?: string | null;
   /** Apartado: "auto" = Caja de su dueño, vacío = ninguno */
   pocketId?: string;
   distribute: boolean;
@@ -34,6 +36,7 @@ export async function insertTransaction(tx: Tx, user: User, data: MovementInput,
       categoryId: data.categoryId ?? null,
       description: data.description ?? "",
       businessId: data.businessId ?? null,
+      recurringId: data.recurringId ?? null,
       ...rate,
     },
   });

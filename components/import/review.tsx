@@ -6,7 +6,20 @@ import type { ImportRowType } from "@/lib/import/normalize";
 import { dec, formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { normalizeAmount } from "@/lib/validators";
-import { isTransferType, TYPE_OPTIONS, type Business, type Category, type Ledger, type Pair, type ReviewRow, type Wallet } from "./model";
+import {
+  AUTO_POCKET,
+  isTransferType,
+  TYPE_OPTIONS,
+  type Business,
+  type Category,
+  type Ledger,
+  type Pair,
+  type Pocket,
+  type Recurring,
+  type ReviewRow,
+  UNASSIGNED,
+  type Wallet,
+} from "./model";
 
 const dateCls =
   "h-10 w-full min-w-0 rounded-lg bg-primary px-3 text-sm text-primary shadow-xs ring-1 ring-primary outline-hidden ring-inset focus:ring-2 focus:ring-brand max-sm:h-11";
@@ -133,6 +146,8 @@ export function RowCard({
   businesses,
   debts,
   receivables,
+  pockets,
+  recurring,
   onChange,
   onLink,
   onRemove,
@@ -145,6 +160,9 @@ export function RowCard({
   businesses: Business[];
   debts: Ledger[];
   receivables: Ledger[];
+  /** Apartados elegibles; null si el movimiento no se lleva a los apartados */
+  pockets: Pocket[] | null;
+  recurring: Recurring[];
   onChange: (patch: Partial<ReviewRow>) => void;
   onLink: (otherKey: string) => void;
   onRemove: () => void;
@@ -157,6 +175,9 @@ export function RowCard({
   const ledgers = row.type === "EXPENSE" ? debts : row.type === "INCOME" ? receivables : [];
   const linkField = row.type === "EXPENSE" ? "debtId" : "receivableId";
   const linkedTo = ledgers.find((l) => l.id === (row.type === "EXPENSE" ? row.debtId : row.receivableId));
+  const fixed = row.type === "EXPENSE" && !linkedTo ? recurring.find((r) => r.id === row.recurringId) : undefined;
+  const unassigned = row.businessId === UNASSIGNED && !linkedTo;
+  const ownerName = (id: string) => (id ? (businesses.find((b) => b.id === id)?.name ?? "Negocio") : "Personal");
   // Filas de otra cuenta en sentido contrario con las que se puede emparejar
   const candidates = transfer
     ? rows.filter(
@@ -183,10 +204,20 @@ export function RowCard({
         </button>
       </div>
 
+      {!transfer && !linkedTo && row.owners.length > 1 && (
+        <OwnerChips
+          label="¿De quién es?"
+          options={row.owners.map((id) => ({ id, name: ownerName(id) }))}
+          selected={[row.businessId]}
+          onToggle={(businessId) => onChange({ businessId })}
+          highlight={unassigned}
+        />
+      )}
+
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Select
           value={row.type}
-          onChange={(e) => onChange({ type: e.target.value as ImportRowType, categoryId: "", debtId: "", receivableId: "" })}
+          onChange={(e) => onChange({ type: e.target.value as ImportRowType, categoryId: "", debtId: "", receivableId: "", recurringId: "" })}
           aria-label="Tipo"
         >
           {TYPE_OPTIONS.map((o) => (
@@ -216,7 +247,7 @@ export function RowCard({
         {ledgers.length > 0 && (
           <Select
             value={linkedTo?.id ?? ""}
-            onChange={(e) => onChange({ [linkField]: e.target.value })}
+            onChange={(e) => onChange({ [linkField]: e.target.value, recurringId: "" })}
             aria-label={row.type === "EXPENSE" ? "Pago de una deuda" : "Cobro de algo que te deben"}
           >
             <option value="">{row.type === "EXPENSE" ? "No es pago de una deuda" : "No es un cobro pendiente"}</option>
@@ -225,6 +256,36 @@ export function RowCard({
                 <option key={l.id} value={l.id}>
                   {l.loan ? "Préstamo · " : ""}
                   {l.name} · faltan {formatMoney(l.remaining, l.currencyCode)}
+                </option>
+              ))}
+            </optgroup>
+          </Select>
+        )}
+
+        {row.type === "EXPENSE" && !linkedTo && recurring.length > 0 && (
+          <Select
+            value={fixed?.id ?? ""}
+            onChange={(e) => {
+              const r = recurring.find((x) => x.id === e.target.value);
+              onChange(
+                r
+                  ? {
+                      recurringId: r.id,
+                      categoryId: r.categoryId ?? row.categoryId,
+                      businessId: r.businessId ?? "",
+                      description: row.description || r.name,
+                    }
+                  : { recurringId: "" },
+              );
+            }}
+            aria-label="Pago de un gasto fijo"
+          >
+            <option value="">No es un gasto fijo</option>
+            <optgroup label="Pago del gasto fijo">
+              {recurring.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                  {r.paidMonths.includes(row.date.slice(0, 7)) ? " · ya pagado este mes" : ""}
                 </option>
               ))}
             </optgroup>
@@ -244,7 +305,17 @@ export function RowCard({
                 ))}
             </Select>
             {businesses.length > 0 && (
-              <Select value={row.businessId} onChange={(e) => onChange({ businessId: e.target.value })} aria-label="Es de">
+              <Select
+                value={row.businessId}
+                onChange={(e) => onChange({ businessId: e.target.value })}
+                aria-label="Es de"
+                className={cn(unassigned && "ring-2 ring-fg-warning-primary")}
+              >
+                {unassigned && (
+                  <option value={UNASSIGNED} disabled>
+                    ¿De quién es?
+                  </option>
+                )}
                 <option value="">Personal</option>
                 {businesses.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -254,6 +325,17 @@ export function RowCard({
               </Select>
             )}
           </>
+        )}
+
+        {!transfer && pockets && (
+          <PocketSelect
+            value={row.pocketId}
+            onChange={(pocketId) => onChange({ pocketId })}
+            pockets={pockets}
+            income={row.type === "INCOME"}
+            ownerName={unassigned ? undefined : ownerName(row.businessId)}
+            autoLabel={fixed ? `Del apartado Gastos fijos de ${unassigned ? "su dueño" : ownerName(row.businessId)} (automático)` : undefined}
+          />
         )}
 
         {transfer && (
@@ -306,6 +388,12 @@ export function RowCard({
           descuenta lo pendiente.
         </p>
       )}
+      {fixed && (
+        <p className="text-xs text-muted">
+          Se registra como el pago de <span className="font-medium text-foreground">{fixed.name}</span> de {row.date.slice(0, 7)} y ese mes
+          queda marcado como pagado.
+        </p>
+      )}
       {transfer && candidates.length === 0 && !row.counterWalletId && (
         <p className="flex items-center gap-1 text-xs text-muted">
           <Link2 className="size-3.5" />
@@ -313,5 +401,101 @@ export function RowCard({
         </p>
       )}
     </Card>
+  );
+}
+
+/** Apartado del que sale un gasto (o al que entra un ingreso). */
+export function PocketSelect({
+  value,
+  onChange,
+  pockets,
+  income,
+  ownerName,
+  placeholder,
+  autoLabel,
+  className,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  pockets: Pocket[];
+  income: boolean;
+  /** Dueño del movimiento, para nombrar su Caja; sin él se habla de "su dueño" */
+  ownerName?: string;
+  /** Primera opción vacía (p. ej. para aplicar a varias filas a la vez) */
+  placeholder?: string;
+  /** Texto de la opción automática, si no es la Caja del dueño */
+  autoLabel?: string;
+  className?: string;
+}) {
+  const owners = [...new Set(pockets.map((p) => p.ownerName))];
+  const caja = ownerName ? `Caja ${ownerName}` : "Caja de su dueño";
+  return (
+    <Select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label={income ? "Apartado al que entra" : "Apartado del que sale"}
+      title={income ? "Apartado al que entra el dinero" : "Apartado del que sale el dinero"}
+      className={className}
+    >
+      {placeholder !== undefined && (
+        <option value="" disabled>
+          {placeholder}
+        </option>
+      )}
+      <option value={AUTO_POCKET}>
+        {autoLabel ?? `${income ? "A" : "De"} ${caja} (automático)`}
+      </option>
+      <option value={placeholder !== undefined ? "none" : ""}>Ningún apartado</option>
+      {owners.map((owner) => (
+        <optgroup key={owner} label={income ? `A un apartado · ${owner}` : `De un apartado · ${owner}`}>
+          {pockets
+            .filter((p) => p.ownerName === owner)
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} · {p.currencyCode}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+    </Select>
+  );
+}
+
+/** Botones para elegir uno o varios dueños (Personal y negocios). */
+export function OwnerChips({
+  label,
+  options,
+  selected,
+  onToggle,
+  highlight,
+}: {
+  label: string;
+  options: { id: string; name: string }[];
+  selected: string[];
+  onToggle: (id: string) => void;
+  /** Resalta que falta elegir */
+  highlight?: boolean;
+}) {
+  return (
+    <div role="group" aria-label={label || "Dueños"} className="flex flex-wrap items-center gap-1.5">
+      {label && <span className={cn("text-sm", highlight ? "font-medium text-warning-primary" : "text-muted")}>{label}</span>}
+      {options.map((o) => {
+        const on = selected.includes(o.id);
+        return (
+          <button
+            key={o.id || "personal"}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onToggle(o.id)}
+            className={cn(
+              "min-h-9 rounded-full px-3 text-sm font-medium ring-1 transition ring-inset",
+              on ? "bg-brand-solid text-white ring-transparent" : "bg-primary text-secondary ring-primary hover:bg-primary_hover",
+            )}
+          >
+            {o.name}
+          </button>
+        );
+      })}
+    </div>
   );
 }
