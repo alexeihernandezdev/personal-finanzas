@@ -85,6 +85,14 @@ describe("planDistribution", () => {
     expect(amounts(r)).toEqual({ fixed: "225.00", parts: ["100.00"], free: "175.00" });
   });
 
+  it("con ingreso fijo, los gastos fijos dejan de llenarse cuando el mes ya está cubierto", () => {
+    // 45% de 1000 = 450, pero solo faltan 100 para el mes: lo demás queda libre en la Caja
+    const r = planDistribution("1000", { planIncome: "1000", planFixed: "450", fixedMissing: "100", percents: ["20"] });
+    expect(amounts(r)).toEqual({ fixed: "100.00", parts: ["200.00"], free: "700.00" });
+    const full = planDistribution("500", { planIncome: "1000", planFixed: "450", fixedMissing: "-30", percents: ["20"] });
+    expect(amounts(full)).toEqual({ fixed: "0.00", parts: ["100.00"], free: "400.00" });
+  });
+
   it("sin ingreso fijo, los gastos fijos se llevan lo que les falta del mes", () => {
     const r = planDistribution("300", { planIncome: "0", planFixed: "450", fixedMissing: "120", percents: ["10"] });
     expect(amounts(r)).toEqual({ fixed: "120.00", parts: ["30.00"], free: "150.00" });

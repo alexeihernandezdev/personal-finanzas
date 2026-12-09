@@ -301,7 +301,7 @@ function PlanCard({
         </summary>
         <p className="mt-1 text-pretty text-muted">
           Cada ingreso de {ownerName} entra a su Caja y se reparte al momento: Gastos fijos se lleva el % que tus gastos
-          fijos (con el colchón) son de tu ingreso fijo; si no tienes ingreso fijo, lo que le falta para cubrir el mes. Cada
+          fijos (con el colchón) son de tu ingreso fijo, hasta cubrir el mes (una vez cubierto, deja de llenarse); si no tienes ingreso fijo, lo que le falta para cubrir el mes. Cada
           apartado se lleva su %. Lo que sobra se queda libre en la Caja. Los
           gastos fijos anuales o trimestrales cuentan su parte de cada mes.
           {isBusiness && " Tu sueldo fijo cuenta como un gasto fijo más del negocio."}
@@ -468,13 +468,13 @@ function PocketCard({
 }) {
   const currency = p.currencyCode;
   const target = p.targetAmount ? new Decimal(p.targetAmount.toString()) : null;
-  const pct = target && target.gt(0) ? Math.min(100, p.balance.div(target).mul(100).toNumber()) : null;
+  const pct = target && target.gt(0) ? Math.max(0, Math.min(100, p.balance.div(target).mul(100).toNumber())) : null;
   const today = todayISO();
   const rule = p.isMain
     ? "Recibe los ingresos y se queda lo que sobra"
     : p.isFixedReserve
       ? fixedShare
-        ? `Se lleva el ${formatPercent(fixedShare)} de cada ingreso para tus gastos fijos`
+        ? `Se lleva el ${formatPercent(fixedShare)} de cada ingreso hasta cubrir los gastos fijos del mes`
         : "Se lleva lo que falta para los gastos fijos del mes"
       : p.percent?.gt(0)
         ? `Se lleva el ${formatPercent(p.percent)} de cada ingreso`

@@ -90,8 +90,10 @@ async function pocketBalance(tx: Tx, pocketId: string) {
 }
 
 /**
- * Saca `amount` (en `fromCurrency`) del apartado, hasta su saldo: un apartado nunca queda en negativo
- * (lo que no alcanza sale del dinero sin asignar). Devuelve lo que salió, en la divisa del apartado.
+ * Saca `amount` (en `fromCurrency`) del apartado. Por defecto solo hasta su saldo (repartos, traspasos,
+ * sueldos: no se mueve dinero que no hay). Con `allowNegative` sale todo aunque el apartado quede en
+ * negativo: así un gasto de más se ve en el apartado donde se gastó. Devuelve lo que salió, en la divisa
+ * del apartado.
  */
 export async function withdrawFromPocket(
   tx: Tx,
@@ -100,9 +102,10 @@ export async function withdrawFromPocket(
   fromCurrency: string,
   description: string,
   ctx: Ctx,
+  opts: { allowNegative?: boolean } = {},
 ) {
   const wanted = convert(amount, fromCurrency, pocket.currencyCode, ctx.rate).toDecimalPlaces(2);
-  const taken = Decimal.min(wanted, Decimal.max(0, await pocketBalance(tx, pocket.id)));
+  const taken = opts.allowNegative ? wanted : Decimal.min(wanted, Decimal.max(0, await pocketBalance(tx, pocket.id)));
   if (taken.lte(0)) return new Decimal(0);
   await tx.pocketMovement.create({
     data: {
@@ -119,7 +122,8 @@ export async function withdrawFromPocket(
 
 /**
  * Reparte lo que entró a una Caja según el plan de su dueño (ver `planDistribution`): su parte de
- * gastos fijos (con el sueldo fijo si es un negocio) va al apartado "Gastos fijos" y cada apartado con
+ * gastos fijos (con el sueldo fijo si es un negocio), hasta cubrir el mes, va al apartado "Gastos
+ * fijos" y cada apartado con
  * porcentaje se lleva el suyo. Lo libre se queda en la Caja.
  */
 async function distributeByBudget(tx: Tx, caja: PocketRef, amount: Decimal, ctx: Ctx) {
@@ -137,14 +141,15 @@ async function distributeByBudget(tx: Tx, caja: PocketRef, amount: Decimal, ctx:
   const fixedPocket = plan.fixedWithBuffer.gt(0)
     ? await ensureFixedReservePocket(tx, ctx.userId, caja.businessId, caja.currencyCode)
     : null;
-  // Sin ingreso fijo, los gastos fijos se llevan lo que les falta para el mes
-  let fixedMissing = new Decimal(0);
-  if (fixedPocket && plan.income.isZero()) {
+  // Los gastos fijos se llenan hasta cubrir el mes: lo que ya les entró en el mes del ingreso no se repite
+  let fixedMissing: Decimal | undefined;
+  if (fixedPocket) {
     try {
       const received = convert(await receivedInMonth(tx, fixedPocket.id, toISODate(ctx.date).slice(0, 7)), fixedPocket.currencyCode, caja.currencyCode, ctx.rate);
       fixedMissing = plan.fixedWithBuffer.sub(received);
     } catch {
-      // Sin tasa: no se reservan los gastos fijos
+      // Sin tasa: con ingreso fijo se usa solo su %; sin él, no se reservan los gastos fijos
+      fixedMissing = plan.income.isZero() ? new Decimal(0) : undefined;
     }
   }
   const targets = pockets.map((p) => ({ label: p.name, pocket: p as PocketRef }));
@@ -173,6 +178,7 @@ async function distributeByBudget(tx: Tx, caja: PocketRef, amount: Decimal, ctx:
  * - `pocketId` = AUTO_POCKET: entra a / sale de la Caja de su dueño.
  * - `pocketId` = id de un apartado: todo el monto entra a / sale de ese apartado.
  * - vacío: no toca los apartados (queda como dinero sin asignar).
+ * Los gastos salen completos aunque el apartado quede en negativo (se ve dónde se gastó de más).
  * Los gastos en modo automático solo salen de Cajas que ya existan.
  */
 export async function applyTransactionToPockets(
@@ -209,7 +215,7 @@ export async function applyTransactionToPockets(
   const move = (pocket: PocketRef, amount: DecimalLike) =>
     input.type === "INCOME"
       ? allocateToPocket(tx, pocket, amount, input.currency, description, ctx)
-      : withdrawFromPocket(tx, pocket, amount, input.currency, description, ctx);
+      : withdrawFromPocket(tx, pocket, amount, input.currency, description, ctx, { allowNegative: true });
 
   if (input.pocketId !== AUTO_POCKET) {
     const pocket = await tx.pocket.findFirst({

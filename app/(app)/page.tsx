@@ -244,7 +244,7 @@ async function DashboardPageContent() {
                 <ul className="divide-y divide-border text-sm">
                   {pinnedPockets.map((p) => {
                     const target = p.targetAmount ? new Decimal(p.targetAmount.toString()) : null;
-                    const pct = target && target.gt(0) ? Math.min(100, p.balance.div(target).mul(100).toNumber()) : null;
+                    const pct = target && target.gt(0) ? Math.max(0, Math.min(100, p.balance.div(target).mul(100).toNumber())) : null;
                     return (
                       <li key={p.id} className="px-4 py-3">
                         <div className="flex items-center gap-2">

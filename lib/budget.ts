@@ -106,9 +106,10 @@ export function dueDateInMonth(dayOfMonth: number, month: string) {
 
 /**
  * Cómo se reparte un ingreso de `amount` que entra a la Caja de un dueño:
- * - Gastos fijos: si el dueño tiene ingreso fijo, el % que sus gastos fijos (con colchón) son de él;
- *   si no lo tiene (p. ej. un negocio con ingresos variables), lo que falta para cubrir el mes
- *   (`fixedMissing`).
+ * - Gastos fijos: si el dueño tiene ingreso fijo, el % que sus gastos fijos (con colchón) son de él,
+ *   pero nunca más de lo que les falta para cubrir el mes (`fixedMissing`): una vez cubiertos, el resto
+ *   se queda en la Caja. Si no tiene ingreso fijo (p. ej. un negocio con ingresos variables), lo que
+ *   falta para cubrir el mes.
  * - Cada apartado: su % del ingreso. Si no caben en lo que queda tras los fijos, se reducen en proporción.
  * - Lo que sobra (`free`) se queda en la Caja.
  * Montos redondeados hacia abajo a 2 decimales.
@@ -120,9 +121,10 @@ export function planDistribution(
   const total = Decimal.max(0, dec(amount));
   const income = dec(opts.planIncome);
   const planFixed = Decimal.max(0, dec(opts.planFixed));
+  const missing = opts.fixedMissing === undefined ? null : Decimal.max(0, dec(opts.fixedMissing));
   const fixedRaw = income.gt(0)
-    ? total.mul(Decimal.min(1, planFixed.div(income)))
-    : Decimal.min(total, Decimal.max(0, dec(opts.fixedMissing)));
+    ? Decimal.min(total.mul(Decimal.min(1, planFixed.div(income))), missing ?? total)
+    : Decimal.min(total, missing ?? 0);
   const fixed = fixedRaw.toDecimalPlaces(2, Decimal.ROUND_DOWN);
   const rest = total.sub(fixed);
 

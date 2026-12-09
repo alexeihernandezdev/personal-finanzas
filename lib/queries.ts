@@ -81,8 +81,8 @@ export async function getMoneySummary(userId: string, currency: string, vesPerUs
       }
     }, new Decimal(0));
   const total = sum(wallets.map((w) => ({ amount: w.balance, currency: w.currencyCode })));
-  // Un apartado en negativo no libera dinero: cuenta como vacío
-  const reserved = sum(pockets.map((p) => ({ amount: Decimal.max(0, p.balance), currency: p.currencyCode })));
+  // Un apartado en negativo resta: lo gastado de más se ve en ese apartado, no en lo disponible
+  const reserved = sum(pockets.map((p) => ({ amount: p.balance, currency: p.currencyCode })));
   return { total, reserved, available: total.sub(reserved) };
 }
 
