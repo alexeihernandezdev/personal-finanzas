@@ -1,13 +1,14 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { PageSkeleton } from "@/components/page-skeleton";
-import { ChevronDown, ChevronRight, Info, Star, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Info, Star, X } from "lucide-react";
 import { ActionForm, ConfirmButton, SubmitButton } from "@/components/action-form";
 import { PocketFields, pocketKindLabel } from "@/components/pocket-fields";
 import { PocketTransferForm, type TransferDestination } from "@/components/pocket-transfer-form";
 import { Amount, Badge, Card, EmptyState, Field, Input, OwnerTabs, PageHeader, SectionTitle, Select, StatCard } from "@/components/ui";
 import { formatPercent, SUGGESTED_POCKETS, type BudgetOverview } from "@/lib/budget";
 import { requireUser } from "@/lib/dal";
+import { getMonthDistribution, type MonthDistribution } from "@/lib/month-distribution";
 import { convert, Decimal, formatMoney } from "@/lib/money";
 import { currentFallbackRate, getBudgetOverview, getBusinesses, getMoneySummary, getOwnerPayMonths, getPockets, type PocketWithBalance } from "@/lib/queries";
 import { getCurrentRates, pickRate } from "@/lib/rates";
@@ -31,7 +32,7 @@ import { EditBufferButton, EditOwnerPayButton } from "./plan-dialogs";
 type BusinessOption = { id: string; name: string };
 
 async function ApartadosPageContent({ searchParams }: PageProps<"/apartados">) {
-  const { negocio } = await searchParams;
+  const { negocio, mes } = await searchParams;
   const user = await requireUser();
   const rate = pickRate(await getCurrentRates(), user.preferredRateSource);
   const cur = user.displayCurrency;
@@ -53,7 +54,12 @@ async function ApartadosPageContent({ searchParams }: PageProps<"/apartados">) {
   const currentTab = tabs.find((t) => t.key === negocio) ?? tabs[0];
   const tabBusinessId = currentTab.key === "personal" ? null : currentTab.key;
   const business = businesses.find((b) => b.id === tabBusinessId);
-  const budget = await getBudgetOverview(user.id, cur, rate, tabBusinessId);
+  const thisMonth = currentMonth();
+  const month = typeof mes === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(mes) && mes <= thisMonth ? mes : thisMonth;
+  const [budget, distribution] = await Promise.all([
+    getBudgetOverview(user.id, cur, rate, tabBusinessId),
+    getMonthDistribution(user.id, tabBusinessId, month, cur, rate),
+  ]);
   // Sueldo del negocio: el mes pasado (para cerrarlo) y el actual
   const payMonths =
     business && business.ownerPayMode !== "NONE"
@@ -109,7 +115,7 @@ async function ApartadosPageContent({ searchParams }: PageProps<"/apartados">) {
       <OwnerTabs
         tabs={tabs.map((t) => ({ ...t, extra: formatMoney(reservedIn(t.key), cur) }))}
         current={currentTab.key}
-        href={(key) => `/apartados?negocio=${key}`}
+        href={(key) => `/apartados?negocio=${key}${month !== thisMonth ? `&mes=${month}` : ""}`}
         label="Dueño del dinero"
       />
       <PlanCard
@@ -118,6 +124,13 @@ async function ApartadosPageContent({ searchParams }: PageProps<"/apartados">) {
         ownerName={currentTab.name}
         isBusiness={Boolean(business)}
         bufferPercent={budget.bufferPercent.toString()}
+      />
+      <MonthDistributionCard
+        data={distribution}
+        currency={cur}
+        ownerName={currentTab.name}
+        monthHref={(m) => `/apartados?negocio=${currentTab.key}${m !== thisMonth ? `&mes=${m}` : ""}`}
+        isCurrentMonth={month === thisMonth}
       />
       {business && (
         <OwnerPayCard
@@ -307,6 +320,189 @@ function PlanCard({
           {isBusiness && " Tu sueldo fijo cuenta como un gasto fijo más del negocio."}
         </p>
       </details>
+    </Card>
+  );
+}
+
+/**
+ * Auditoría del mes: cuánto entró, a qué apartado fue cada parte (real contra el plan), lo que se movió
+ * a mano y lo que se gastó, y el desglose de cada entrada.
+ */
+function MonthDistributionCard({
+  data,
+  currency: cur,
+  ownerName,
+  monthHref,
+  isCurrentMonth,
+}: {
+  data: MonthDistribution;
+  currency: string;
+  ownerName: string;
+  monthHref: (month: string) => string;
+  isCurrentMonth: boolean;
+}) {
+  const { income, collected, rows, entries } = data;
+  const incomeCount = entries.filter((e) => e.kind === "income").length;
+  // Diferencias de menos de 1 punto o de centavos son redondeo
+  const off = (r: MonthDistribution["rows"][number]) =>
+    r.expected !== null && r.received.sub(r.expected).abs().gt(Decimal.max(0.05, income.mul(0.01)));
+  const fixed = rows.find((r) => r.pocket.isFixedReserve);
+  const fixedFromManual = fixed ? Decimal.max(0, fixed.manual) : new Decimal(0);
+  const fixedCovered = fixed ? fixed.received.add(fixedFromManual) : null;
+
+  return (
+    <Card className="mb-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">Reparto del mes · {ownerName}</h2>
+        <nav aria-label="Mes" className="flex items-center gap-1 text-sm">
+          <Link href={monthHref(shiftMonth(data.month, -1))} aria-label="Mes anterior" className="flex size-10 items-center justify-center rounded-lg text-muted hover:bg-background hover:text-foreground sm:size-8">
+            <ChevronLeft className="size-4" />
+          </Link>
+          <span className="min-w-32 text-center font-medium">{formatMonth(data.month)}</span>
+          {isCurrentMonth ? (
+            <span className="size-10 sm:size-8" />
+          ) : (
+            <Link href={monthHref(shiftMonth(data.month, 1))} aria-label="Mes siguiente" className="flex size-10 items-center justify-center rounded-lg text-muted hover:bg-background hover:text-foreground sm:size-8">
+              <ChevronRight className="size-4" />
+            </Link>
+          )}
+        </nav>
+      </div>
+
+      {income.isZero() && collected.isZero() ? (
+        <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted">
+          En {formatMonth(data.month).toLowerCase()} no entró dinero a los apartados de {ownerName}.
+        </p>
+      ) : (
+        <>
+          <div className="mb-4 flex flex-wrap items-baseline gap-x-6 gap-y-1">
+            <p className="text-sm text-muted">
+              Ingresos <span className="text-lg font-semibold text-positive tabular">{formatMoney(income, cur)}</span>
+            </p>
+            {collected.gt(0) && (
+              <p className="text-sm text-muted">
+                Cobros <span className="font-medium text-foreground tabular">{formatMoney(collected, cur)}</span>
+              </p>
+            )}
+            <p className="text-xs text-muted">
+              {incomeCount} {incomeCount === 1 ? "ingreso" : "ingresos"}
+              {isCurrentMonth && " hasta hoy"} · los % son sobre los ingresos
+              {collected.gt(0) && "; los cobros no se reparten"}
+            </p>
+          </div>
+          <div className="flex h-3 overflow-hidden rounded-full bg-border" role="img" aria-label="Reparto real del mes">
+            {rows
+              .filter((r) => r.received.gt(0))
+              .map((r) => (
+                <div
+                  key={r.pocket.id}
+                  title={`${r.pocket.name}: ${formatPercent(r.percent)}`}
+                  className="h-full border-r-2 border-surface last:border-r-0"
+                  style={{ width: `${r.percent.toNumber()}%`, background: r.pocket.color }}
+                />
+              ))}
+          </div>
+
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[560px] text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted">
+                  <th className="py-2 text-left font-normal">Apartado</th>
+                  <th className="py-2 text-right font-normal">Plan</th>
+                  <th className="py-2 text-right font-normal">Recibió</th>
+                  <th className="py-2 text-right font-normal">A mano</th>
+                  <th className="py-2 text-right font-normal">Gastado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {rows.map((r) => (
+                  <tr key={r.pocket.id} className={cn(r.pocket.archived && "opacity-60")}>
+                    <td className="py-2.5 pr-3">
+                      <span className="flex items-center gap-2 font-medium">
+                        <span className="size-2.5 shrink-0 rounded-full" style={{ background: r.pocket.color }} />
+                        <span className="truncate">{r.pocket.name}</span>
+                        {r.pocket.isMain && <Badge color="brand">Caja</Badge>}
+                      </span>
+                      {r.pocket.isMain && <span className="block pl-[18px] text-xs text-muted">Lo que quedó libre</span>}
+                      {r.collected.gt(0) && (
+                        <span className="block pl-[18px] text-xs text-muted">+ {formatMoney(r.collected, cur)} de cobros</span>
+                      )}
+                      {r.pocket.isFixedReserve && fixedCovered && data.fixedGoal.gt(0) && (
+                        <span className="block pl-[18px] text-xs text-muted">
+                          {formatMoney(fixedCovered, cur)} de {formatMoney(data.fixedGoal, cur)} del mes
+                          {fixedCovered.gte(data.fixedGoal.sub(0.05)) ? " · cubierto" : ` · faltan ${formatMoney(data.fixedGoal.sub(fixedCovered), cur)}`}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 text-right tabular text-muted">
+                      {r.expected === null ? (
+                        "—"
+                      ) : (
+                        <>
+                          <span className="block">{formatMoney(r.expected, cur)}</span>
+                          <span className="block text-xs">{formatPercent(r.expectedPercent!)}</span>
+                        </>
+                      )}
+                    </td>
+                    <td className="py-2.5 text-right tabular">
+                      <span className={cn("block font-medium", off(r) && "text-amber-500")}>{formatMoney(r.received, cur)}</span>
+                      <span className={cn("block text-xs", off(r) ? "text-amber-500" : "text-muted")}>{formatPercent(r.percent)}</span>
+                    </td>
+                    <td className="py-2.5 text-right tabular">
+                      {r.manual.isZero() ? <span className="text-muted">—</span> : <Amount value={formatMoney(r.manual, cur, { sign: true })} />}
+                    </td>
+                    <td className="py-2.5 text-right tabular">
+                      {r.spent.isZero() ? <span className="text-muted">—</span> : <span>{formatMoney(r.spent, cur)}</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {rows.some(off) && (
+            <p className="mt-3 text-xs text-amber-500">
+              En ámbar: lo que recibió se aleja del plan. Puede ser porque cambiaste los % o los gastos fijos durante el
+              mes (el plan se calcula con los de hoy), porque Gastos fijos ya estaba cubierto, o porque un ingreso fue
+              directo a un apartado.
+            </p>
+          )}
+
+          <details className="group mt-3 text-sm">
+            <summary className="flex min-h-10 items-center gap-2 text-muted hover:text-foreground">
+              <ChevronRight className="size-4 transition-transform group-open:rotate-90" />
+              Ver cada entrada ({entries.length})
+            </summary>
+            <ul className="mt-2 divide-y divide-border">
+              {entries.map((e) => (
+                <li key={e.groupId} className="py-2.5">
+                  <div className="flex items-baseline gap-2">
+                    <span className="w-16 shrink-0 text-xs text-muted">{formatDate(e.date, { day: "2-digit", month: "short" })}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{e.label}</span>
+                    {e.kind === "collection" && <Badge>Cobro</Badge>}
+                    <span className={cn("shrink-0 tabular", e.kind === "income" ? "text-positive" : "text-muted")}>{formatMoney(e.amount, cur)}</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[72px]">
+                    {e.shares
+                      .filter((s) => s.amount.gt(0.004))
+                      .map((s) => {
+                        const p = data.pocketNames[s.pocketId];
+                        return (
+                          <span key={s.pocketId} className="inline-flex items-center gap-1.5 rounded-full bg-background px-2 py-0.5 text-xs">
+                            <span className="size-2 rounded-full" style={{ background: p?.color }} />
+                            {p?.name ?? "Apartado"}
+                            <span className="tabular text-muted">
+                              {formatMoney(s.amount, cur)} · {formatPercent(s.amount.div(e.amount).mul(100))}
+                            </span>
+                          </span>
+                        );
+                      })}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </>
+      )}
     </Card>
   );
 }
